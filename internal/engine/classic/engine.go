@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/web-casa/divemakeup/internal/decision"
@@ -161,6 +162,10 @@ type Config struct {
 	AllowSensitiveTargets  bool                                                                              // Allows observing/driving sensitive/secure-input targets in unattended full_auto VM mode (lockscreens remain blocked).
 	WaitApproval           func(ctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error)
 	OnProgress             func(stage string, step int, detail string)
+	// CaptureScopes lets the planner choose each next screenshot's scope with "capture"
+	// (CaptureWindow by default, CaptureScreen, CaptureAllScreens). Only for planners whose
+	// prompt includes CaptureScopeInstructions; never widens sharing beyond ShareMode/AuthorizedDisplayIDs.
+	CaptureScopes bool
 }
 
 // RunResult summarizes a completed or safely paused Classic Engine run.
@@ -180,6 +185,16 @@ type RunResult struct {
 // ports.ActionProposer interface — NEVER holding direct OS input handles or SQLite handles.
 type Engine struct {
 	cfg Config
+	// scope is the capture scope of the running task (Config.CaptureScopes); every capture in a
+	// step uses it so post-action verification compares like with like.
+	scope atomic.Value // string
+}
+
+func (e *Engine) captureScope() string {
+	if s, ok := e.scope.Load().(string); ok && s != "" {
+		return s
+	}
+	return CaptureWindow
 }
 
 // NewEngine validates required components and creates a fail-closed Classic Engine.
@@ -270,12 +285,13 @@ func (e *Engine) captureSafeObservation(ctx context.Context, epoch uint64) (doma
 		return domain.ObservationSnapshot{}, errors.New("classic: capture self-exclusion unverified (fail-closed)")
 	}
 
-	snap, err := e.cfg.Observer.Capture(ctx, ports.CaptureRequest{
-		SessionID:            e.cfg.SessionID,
-		Epoch:                epoch,
-		ShareMode:            e.cfg.ShareMode,
-		AuthorizedDisplayIDs: e.cfg.AuthorizedDisplayIDs,
-	})
+	req, fallback, _ := e.captureRequestForScope(epoch, e.captureScope())
+	snap, err := e.cfg.Observer.Capture(ctx, req)
+	if err != nil && req.ShareMode != fallback.ShareMode {
+		// The scoped request was narrower or wider than the user's own setting (e.g. the focused
+		// window sits on a display that is not shared); fall back to exactly what the user set.
+		snap, err = e.cfg.Observer.Capture(ctx, fallback)
+	}
 	if err != nil {
 		return domain.ObservationSnapshot{}, err
 	}
@@ -339,6 +355,7 @@ func (e *Engine) runInternal(
 		TaskID:     taskID,
 		Transcript: slices.Clone(priorTranscript),
 	}
+	e.scope.Store(CaptureWindow)
 
 	nextSeq := startSeq
 	buildCheckpoint := func(ambiguous bool, safe bool) CheckpointState {
@@ -422,8 +439,13 @@ func (e *Engine) runInternal(
 	// neither create actionID gaps nor inflate StepsRun (Pi Shard 2 P2-6).
 	seq := startSeq
 	maxLoopTurns := e.cfg.MaxSteps + e.cfg.MaxConsecutiveRefusals
+	nextScope := ""
 	for turn := 0; turn < maxLoopTurns && res.StepsRun < e.cfg.MaxSteps; turn++ {
 		nextSeq = seq
+		if nextScope != "" {
+			e.scope.Store(nextScope)
+			nextScope = ""
+		}
 		if err := ctx.Err(); err != nil {
 			res.Status = RunStoppedEpoch
 			res.Detail = err.Error()
@@ -496,6 +518,30 @@ func (e *Engine) runInternal(
 			pendingInspect = nil
 		}
 
+		// Planner-chosen screenshot scope (Config.CaptureScopes): crop to the focused window unless
+		// the planner asked for the screen or all screens. Actions planned on the crop are mapped
+		// back to full-frame pixels through scopeTransform before anything is proposed.
+		var scopeTransform *grounding.ZoomTransform
+		captureNote := ""
+		if e.cfg.CaptureScopes {
+			scope := e.captureScope()
+			_, _, captureNote = e.captureRequestForScope(startEpoch, scope)
+			switch {
+			case len(inspectJPEG) > 0:
+				captureNote = "" // the inspect zoom line describes this image
+			case scope == CaptureWindow:
+				if crop, zt, note, ok := cropToFocusedWindow(plannerObs); ok {
+					plannerObs.EncodedJPEG = crop
+					scopeTransform = zt
+					captureNote = note
+				} else if len(plannerObs.EncodedJPEG) > 0 {
+					captureNote = "screen (no focused window to crop to, or it fills the screen)"
+				}
+			case captureNote == "":
+				captureNote = "screen (the whole display that holds the focused window)"
+			}
+		}
+
 		activeImgLen := len(plannerObs.EncodedJPEG)
 		if len(inspectJPEG) > 0 {
 			activeImgLen = len(inspectJPEG)
@@ -507,6 +553,8 @@ func (e *Engine) runInternal(
 				plannerObs.EncodedJPEG = nil
 				inspectJPEG = nil
 				inspectTransform = nil
+				scopeTransform = nil
+				captureNote = ""
 				budgetNote := "Planner screenshot budget reached for this task; screenshot omitted for this step."
 				if stepAdvisory == "" {
 					stepAdvisory = budgetNote
@@ -547,6 +595,7 @@ func (e *Engine) runInternal(
 			InspectJPEG:      inspectJPEG,
 			InspectTransform: inspectTransform,
 			AdvisoryHint:     stepAdvisory,
+			CaptureNote:      captureNote,
 		})
 		if e.cfg.Clocks != nil {
 			e.cfg.Clocks.Record(telemetry.ClockInf, time.Since(tInf))
@@ -556,6 +605,13 @@ func (e *Engine) runInternal(
 			res.Detail = err.Error()
 			res.Checkpoint = buildCheckpoint(false, true)
 			return res, err
+		}
+		requestedScope := ""
+		if e.cfg.CaptureScopes {
+			// Applied at the start of the next step, so this step's post-action captures still
+			// match the scope its before-frame was taken with.
+			requestedScope = NormalizeCaptureScope(plan.CaptureScope)
+			nextScope = requestedScope
 		}
 		if cq := sanitizePlannerText(plan.ClarifyQuestion); cq != "" {
 			res.Status = RunPausedClarification
@@ -602,7 +658,12 @@ func (e *Engine) runInternal(
 				res.Checkpoint = buildCheckpoint(false, true)
 				return res, sensErr
 			}
-			zoomJPEG, zt, zErr := grounding.CropAndZoomJPEG(before.EncodedJPEG, *plan.InspectROI, sensRects, grounding.DefaultZoomFactor)
+			roi := *plan.InspectROI
+			if scopeTransform != nil {
+				// The planner saw the window crop, so its ROI is in crop pixels.
+				roi = mapRectCropToFull(roi, *scopeTransform)
+			}
+			zoomJPEG, zt, zErr := grounding.CropAndZoomJPEG(before.EncodedJPEG, roi, sensRects, grounding.DefaultZoomFactor)
 			if errors.Is(zErr, grounding.ErrInspectSensitiveROI) {
 				res.Status = RunPausedPrivacy
 				res.Detail = zErr.Error()
@@ -641,6 +702,22 @@ func (e *Engine) runInternal(
 				ActionID:   actionID,
 				ActionKind: "inspect",
 				Summary:    sum,
+				Outcome:    "verified",
+				Verified:   true,
+			})
+			advisoryHint = ""
+			seq++
+			continue
+		}
+		// A view-only step: the planner just changed the screenshot scope. It costs one step so a
+		// planner cannot flip scopes forever, and proposes no OS action.
+		if plan.Action == nil && len(plan.Actions) == 0 && requestedScope != "" {
+			res.StepsRun++
+			res.Transcript = append(res.Transcript, StepTranscript{
+				Seq:        seq,
+				ActionID:   fmt.Sprintf("%s-s%03d", taskID, seq),
+				ActionKind: "capture",
+				Summary:    sanitizePlannerText("screenshot scope set to " + requestedScope + ": " + plan.Summary),
 				Outcome:    "verified",
 				Verified:   true,
 			})
@@ -764,6 +841,15 @@ func (e *Engine) runInternal(
 			}
 			// Deterministic crop -> full-frame coordinate unprojection when the planner acted on a
 			// 2x inspect zoom image (Codex B P1-2, ZCode B P1-1).
+			if !resolvedByElementID && scopeTransform != nil {
+				// Every sub-action of this plan was chosen on the window crop.
+				if err := mapActionCropToFull(&act, *scopeTransform); err != nil {
+					res.Status = RunPausedRejected
+					res.Detail = fmt.Sprintf("classic: map window crop coordinates to full frame failed: %v", err)
+					res.Checkpoint = buildCheckpoint(false, true)
+					return res, err
+				}
+			}
 			if bi == 0 && inspectTransform != nil && !resolvedByElementID {
 				if err := mapActionCropToFull(&act, *inspectTransform); err != nil {
 					res.Status = RunPausedRejected
