@@ -27,6 +27,11 @@ func ExecutePlannerCLIBridgeWithImage(_ context.Context, _, _, _ string, _ []byt
 	return "", ErrCLIBridgeUnsupportedOnStore
 }
 
+// newClaudeBridgeSession returns nil on Store builds, so the planner falls back to the fail-closed path.
+func newClaudeBridgeSession(_, _ string) cliBridgeSession {
+	return nil
+}
+
 // RunReadOnlyBridgeServer always fails closed on Store builds.
 func RunReadOnlyBridgeServer(_ context.Context, _, _ string, _ int, _ string, _ *slog.Logger) error {
 	return ErrCLIBridgeUnsupportedOnStore

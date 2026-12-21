@@ -347,6 +347,9 @@ type claudeProbeCaps struct {
 	ResolvedPath string
 	Version      string
 	HasModel     bool
+	// HasStreamSession reports the flags claudeSession needs to keep one process open per task
+	// and attach screenshots: --input-format, --verbose and --system-prompt.
+	HasStreamSession bool
 }
 
 func (b *ClaudeCLIBridge) probeDetailed(ctx context.Context) (claudeProbeCaps, error) {
@@ -370,6 +373,9 @@ func (b *ClaudeCLIBridge) probeDetailed(ctx context.Context) (claudeProbeCaps, e
 		ResolvedPath: resolved,
 		Version:      probeCLIVersion(ctx, resolved),
 		HasModel:     hasHelpToken(helpText, "--model"),
+		HasStreamSession: hasHelpToken(helpText, "--input-format") &&
+			hasHelpToken(helpText, "--verbose") &&
+			hasHelpToken(helpText, "--system-prompt"),
 	}
 	return caps, nil
 }
@@ -382,7 +388,8 @@ func (b *ClaudeCLIBridge) ProbeReadOnlySupport(ctx context.Context) error {
 	return err
 }
 
-// Probe returns honest read-only capability status for Claude Code CLI (text-only: SupportsVision=false).
+// Probe returns honest read-only capability status for Claude Code CLI. SupportsVision follows
+// whether the installed CLI can run the stream-json session that carries screenshots.
 func (b *ClaudeCLIBridge) Probe(ctx context.Context) ipc.CLIBridgeAgentStatus {
 	st := ipc.CLIBridgeAgentStatus{
 		ID:             "claude",
@@ -400,6 +407,7 @@ func (b *ClaudeCLIBridge) Probe(ctx context.Context) ipc.CLIBridgeAgentStatus {
 	st.Installed = true
 	st.Version = caps.Version
 	st.ReadOnlyVerified = true
+	st.SupportsVision = caps.HasStreamSession
 	return st
 }
 
