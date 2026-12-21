@@ -1002,6 +1002,10 @@ var v050Dict = map[string]locale8{
 		zh: "Lemonade 本地播报", tw: "Lemonade 本機播報", en: "Lemonade Local TTS", ja: "Lemonade ローカル TTS",
 		de: "Lemonade Lokal-TTS", ko: "Lemonade 로컬 TTS", es: "Lemonade TTS local", fr: "Lemonade TTS local",
 	},
+	"tts_kokoro_local": {
+		zh: "Kokoro 本地播报", tw: "Kokoro 本機播報", en: "Kokoro Local TTS", ja: "Kokoro ローカル TTS",
+		de: "Kokoro Lokal-TTS", ko: "Kokoro 로컬 TTS", es: "Kokoro TTS local", fr: "Kokoro TTS local",
+	},
 	"tts_openai_preset": {
 		zh: "OpenAI TTS", tw: "OpenAI TTS", en: "OpenAI TTS", ja: "OpenAI TTS",
 		de: "OpenAI TTS", ko: "OpenAI TTS", es: "OpenAI TTS", fr: "OpenAI TTS",

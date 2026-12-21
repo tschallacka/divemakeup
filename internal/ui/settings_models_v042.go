@@ -2525,6 +2525,9 @@ func renderSpeechDetailPane(ctx *ui.Context, state *SettingsState, lang Language
 					case "local_lemonade_tts":
 						lbl = v050Label(lang, "tts_lemonade_local")
 						sel = curTTSProv == string(config.SpeechTTSLocalHTTP) && strings.Contains(curTTSURL, ":13305")
+					case "local_kokoro_tts":
+						lbl = v050Label(lang, "tts_kokoro_local")
+						sel = curTTSProv == string(config.SpeechTTSLocalHTTP) && strings.Contains(curTTSURL, ":8880")
 					default:
 						lbl = v050Label(lang, "tts_openai_preset")
 						sel = curTTSProv == string(config.SpeechTTSOpenAICompat) && strings.Contains(curTTSURL, "api.openai.com")

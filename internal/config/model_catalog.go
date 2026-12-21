@@ -343,6 +343,7 @@ type SpeechTTSPreset struct {
 func SpeechTTSPresets() []SpeechTTSPreset {
 	return []SpeechTTSPreset{
 		{ID: "local_lemonade_tts", Provider: SpeechTTSLocalHTTP, BaseURL: DefaultLemonadeBaseURL, Model: DefaultLemonadeTTSModel, Voice: "alloy"},
+		{ID: "local_kokoro_tts", Provider: SpeechTTSLocalHTTP, BaseURL: DefaultKokoroTTSBaseURL, Model: DefaultKokoroTTSModel, Voice: DefaultKokoroTTSVoice},
 		{ID: "openai_tts", Provider: SpeechTTSOpenAICompat, BaseURL: DefaultTTSBaseURL, Model: DefaultTTSModel, Voice: DefaultTTSVoice},
 	}
 }

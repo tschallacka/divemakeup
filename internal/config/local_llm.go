@@ -45,6 +45,9 @@ const (
 	DefaultOMLXBaseURL         = "http://127.0.0.1:8000/v1"
 	DefaultLemonadeSTTModel    = "Whisper-Large-v3-Turbo"
 	DefaultLemonadeTTSModel    = "kokoro-v1"
+	DefaultKokoroTTSBaseURL    = "http://127.0.0.1:8880/v1" // Kokoro-FastAPI's OpenAI-style /v1/audio/speech
+	DefaultKokoroTTSModel      = "kokoro"
+	DefaultKokoroTTSVoice      = "af_bella"
 	DefaultEmbeddedContextSize = 8192
 )
 

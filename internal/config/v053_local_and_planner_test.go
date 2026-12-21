@@ -194,7 +194,7 @@ func TestV053CatalogAndPlannerBudgetBounds(t *testing.T) {
 	for _, p := range SpeechTTSPresets() {
 		hasTTS[p.ID] = true
 	}
-	if !hasTTS["local_lemonade_tts"] || !hasTTS["openai_tts"] {
+	if !hasTTS["local_lemonade_tts"] || !hasTTS["local_kokoro_tts"] || !hasTTS["openai_tts"] {
 		t.Fatalf("SpeechTTSPresets missing expected presets: %+v", hasTTS)
 	}
 
