@@ -776,8 +776,9 @@ func TestCLIBridgeClassicPlannerPassesBoundedPNGAndNotesTextOnly(t *testing.T) {
 		t.Fatalf("scaled PNG SHA-256 mismatch")
 	}
 
-	// 4. Text-only bridge (claude) omits image and documents omission cleanly in prompt.
-	tp := newCLIBridgeClassicPlanner("claude", "", false)
+	// 4. Text-only bridge (pi) omits image and documents omission cleanly in prompt.
+	// Claude carries images through its persistent session; see claude_session_test.go.
+	tp := newCLIBridgeClassicPlanner("pi", "", false)
 	tp.sendImage = true
 	tp.executeWithImageFunc = func(_ context.Context, _, _, prompt string, imagePNG []byte, imageSHA256 string, privacyCertified, _ bool) (string, error) {
 		gotPrompt = prompt

@@ -145,7 +145,8 @@ func agentMetadata(id string) (cliAgentMeta, bool) {
 	case "codex":
 		return cliAgentMeta{DisplayName: "Codex CLI (app-server)", Tier: 1, DefaultBin: "codex", SupportsVision: true, AuthHint: "Run 'codex login' in terminal first"}, true
 	case "claude":
-		return cliAgentMeta{DisplayName: "Claude Code CLI", Tier: 1, DefaultBin: "claude", SupportsVision: false, AuthHint: "Sign in with 'claude' in terminal first"}, true
+		// Vision runs through claudeSession (stream-json); probe confirms the installed CLI supports it.
+		return cliAgentMeta{DisplayName: "Claude Code CLI", Tier: 1, DefaultBin: "claude", SupportsVision: true, AuthHint: "Sign in with 'claude' in terminal first"}, true
 	case "pi":
 		return cliAgentMeta{DisplayName: "Pi Coding Agent (RPC)", Tier: 1, DefaultBin: "pi", SupportsVision: false, AuthHint: "Configure Pi auth in terminal first"}, true
 	default:
@@ -249,7 +250,12 @@ func (m *BridgeManager) runTurn(ctx context.Context, req ipc.CLIBridgeRequest) (
 		return b.Turn(ctx, req.ModelID, req.Prompt, req.ImagePNG, req.ImageSHA256)
 	case "claude":
 		if len(req.ImagePNG) > 0 {
-			return "", fmt.Errorf("%w: claude", ErrCLIVisionUnsupported)
+			if _, err := verifyImageDigest(req.ImagePNG, req.ImageSHA256); err != nil {
+				return "", err
+			}
+			s := &claudeSession{BinaryPath: m.binOverride("claude"), ModelID: req.ModelID, TurnTimeout: m.timeout()}
+			defer s.Close()
+			return s.Turn(ctx, req.Prompt, req.ImagePNG)
 		}
 		b := &ClaudeCLIBridge{BinaryPath: m.binOverride("claude"), Timeout: m.timeout(), Deduper: m.deduperFor("claude")}
 		return b.Turn(ctx, req.Prompt, req.ModelID)

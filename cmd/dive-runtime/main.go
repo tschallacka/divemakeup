@@ -459,6 +459,7 @@ func runClassicTask(
 		}
 		cp := newCLIBridgeClassicPlanner(resolved.CLIBridge, resolved.Model, resolved.CLIBridgeTier2OptIn)
 		cp.sendImage = plannerSendImage
+		defer cp.Close()
 		planner = cp
 	} else {
 		plannerSendImage = shouldSendPlannerImages(persistedCfg, resolved, groundingMode)

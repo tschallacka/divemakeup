@@ -12,6 +12,7 @@ import (
 	_ "image/jpeg"
 	"image/png"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -28,7 +29,22 @@ Return ONLY valid JSON matching:
 To zoom into a small/dense area without performing any OS action, set "inspect_roi":{"x":0,"y":0,"width":200,"height":150} and omit "action".
 If user clarification is needed, set "clarify_question" and omit "action". If the goal is complete, set "done":true and omit "action". Never fabricate verification of an unconfirmed action.`
 	maxCLIBridgePlanTextRunes = 512
+
+	// cliBridgeClaudeSessionSystemPrompt replaces Claude Code's own system prompt in the persistent
+	// Claude session, where each user message is one step and may carry a screenshot.
+	cliBridgeClaudeSessionSystemPrompt = cliBridgeClassicSystemPrompt + `
+Each user message is the next step of the same task. When a screenshot is attached it shows the current screen: give x, y, end_x, end_y and inspect_roi in that screenshot's pixel space, unless the step says "Inspect Zoom Active". Reply with the JSON object only, with no prose and no code fence.`
+
+	// maxClaudeImageBytes keeps the base64 form under the Messages API's 5 MB per-image cap.
+	maxClaudeImageBytes = 3_750_000
 )
+
+// cliBridgeSession is one long-lived CLI conversation that spans the steps of a task.
+// newClaudeBridgeSession returns nil on builds without CLI bridges.
+type cliBridgeSession interface {
+	Turn(ctx context.Context, text string, img []byte) (string, error)
+	Close()
+}
 
 // cliBridgeClassicPlanner adapts ExecutePlannerCLIBridgeWithImage to classic.Planner so CLI bridge
 // tasks execute through the full real Classic Engine loop (observer, resume checkpoint,
@@ -40,6 +56,12 @@ type cliBridgeClassicPlanner struct {
 	sendImage            bool
 	executeFunc          func(ctx context.Context, agentID, modelID, prompt string, allowTier2 bool) (string, error)
 	executeWithImageFunc func(ctx context.Context, agentID, modelID, prompt string, imagePNG []byte, imageSHA256 string, privacyCertified, allowTier2 bool) (string, error)
+
+	// Claude keeps one CLI process per task (see claudeSession); newSession is a test seam.
+	newSession   func(modelID, systemPrompt string) cliBridgeSession
+	mu           sync.Mutex
+	claude       cliBridgeSession
+	claudeTaskID string
 }
 
 var _ classic.Planner = (*cliBridgeClassicPlanner)(nil)
@@ -48,7 +70,7 @@ var cliBridgePNGMagic = []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
 
 func cliBridgeMaySupportVision(agentID string) bool {
 	switch strings.ToLower(strings.TrimSpace(agentID)) {
-	case "", "claude", "pi":
+	case "", "pi":
 		return false
 	default:
 		return true
@@ -145,6 +167,11 @@ func (p *cliBridgeClassicPlanner) Name() string {
 }
 
 func (p *cliBridgeClassicPlanner) Plan(ctx context.Context, req classic.PlanRequest) (classic.PlanDecision, error) {
+	if p.agentID == "claude" && p.executeFunc == nil && p.executeWithImageFunc == nil {
+		if dec, handled, err := p.planViaClaudeSession(ctx, req); handled {
+			return dec, err
+		}
+	}
 	var imagePNG []byte
 	var imageSHA256 string
 	var privacyCertified bool
@@ -184,10 +211,73 @@ func (p *cliBridgeClassicPlanner) Plan(ctx context.Context, req classic.PlanRequ
 	return parseCLIBridgePlanDecision(reply)
 }
 
+// planViaClaudeSession runs one step through the task's persistent Claude session, attaching the
+// screenshot when sendImage allows it. handled is false only when no session exists on this build.
+func (p *cliBridgeClassicPlanner) planViaClaudeSession(ctx context.Context, req classic.PlanRequest) (dec classic.PlanDecision, handled bool, err error) {
+	factory := p.newSession
+	if factory == nil {
+		factory = newClaudeBridgeSession
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.claude != nil && p.claudeTaskID != req.TaskID {
+		p.claude.Close()
+		p.claude = nil
+	}
+	if p.claude == nil {
+		s := factory(p.modelID, cliBridgeClaudeSessionSystemPrompt)
+		if s == nil {
+			return classic.PlanDecision{}, false, nil
+		}
+		p.claude, p.claudeTaskID = s, req.TaskID
+	}
+
+	var img []byte
+	note := ""
+	if p.sendImage {
+		// classic.Engine verifies screen exclusion and redaction before invoking Planner.Plan.
+		if raw := selectCLIBridgeSourceImage(req); len(raw) > 0 {
+			cfg, _, dErr := image.DecodeConfig(bytes.NewReader(raw))
+			switch {
+			case len(raw) > maxClaudeImageBytes:
+				note = "Screenshot omitted: larger than the Claude bridge image limit."
+			case dErr != nil:
+				note = "Screenshot omitted: image could not be decoded."
+			default:
+				img = raw
+				note = fmt.Sprintf("Screenshot attached: %dx%d pixels.", cfg.Width, cfg.Height)
+			}
+		}
+	}
+	prompt := buildCLIBridgeStepPrompt(req)
+	if note != "" {
+		prompt += note + "\n"
+	}
+	reply, err := p.claude.Turn(ctx, prompt, img)
+	if err != nil {
+		return classic.PlanDecision{}, true, err
+	}
+	dec, err = parseCLIBridgePlanDecision(reply)
+	return dec, true, err
+}
+
+// Close ends the planner's persistent CLI session, if one was started.
+func (p *cliBridgeClassicPlanner) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.claude != nil {
+		p.claude.Close()
+		p.claude = nil
+	}
+}
+
 func buildCLIBridgePlanPrompt(req classic.PlanRequest) string {
+	return cliBridgeClassicSystemPrompt + "\n\n" + buildCLIBridgeStepPrompt(req)
+}
+
+// buildCLIBridgeStepPrompt is the per-step part of the prompt, without the system prompt.
+func buildCLIBridgeStepPrompt(req classic.PlanRequest) string {
 	var b strings.Builder
-	b.WriteString(cliBridgeClassicSystemPrompt)
-	b.WriteString("\n\n")
 	fmt.Fprintf(&b, "Task ID: %s\nGoal: %s\n", req.TaskID, strings.TrimSpace(req.Prompt))
 	fmt.Fprintf(&b, "Step: %d\n", req.StepSeq)
 	w := req.Observation.ActiveWindow
