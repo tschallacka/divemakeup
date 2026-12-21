@@ -1,5 +1,7 @@
 # Binaries & build artifacts
 /bin/
+/result
+/result-*
 /dist/
 *.exe
 *.app/

@@ -354,6 +354,21 @@ go build -o bin/ ./cmd/...
 ./bin/dive-launcher --lang en
 ```
 
+#### With Nix
+
+The flake pins Go 1.27.5 and, on Linux, puts GTK4, Vulkan, X11, ALSA/PulseAudio and libsecret on the launcher's library path. It supports `aarch64-darwin`, `x86_64-linux` and `aarch64-linux`.
+
+```bash
+# Build and launch
+nix run github:tschallacka/divemakeup -- --lang en
+
+# Or from a checkout: build to ./result, or enter a shell with Go 1.27.5 and gopls
+nix build
+nix develop
+```
+
+On Linux outside NixOS, GPU drivers come from the host, so Vulkan may need [nixGL](https://github.com/nix-community/nixGL).
+
 ### 2. Diagnostics, Benchmarks, Zero-Network Eval &amp; MCP Setup
 
 ```bash
