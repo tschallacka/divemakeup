@@ -57,6 +57,9 @@ type cliBridgeClassicPlanner struct {
 	executeFunc          func(ctx context.Context, agentID, modelID, prompt string, allowTier2 bool) (string, error)
 	executeWithImageFunc func(ctx context.Context, agentID, modelID, prompt string, imagePNG []byte, imageSHA256 string, privacyCertified, allowTier2 bool) (string, error)
 
+	// captureScopes mirrors classic.Config.CaptureScopes: the prompt then explains "capture".
+	captureScopes bool
+
 	// Claude keeps one CLI process per task (see claudeSession); newSession is a test seam.
 	newSession   func(modelID, systemPrompt string) cliBridgeSession
 	mu           sync.Mutex
@@ -191,6 +194,9 @@ func (p *cliBridgeClassicPlanner) Plan(ctx context.Context, req classic.PlanRequ
 	}
 
 	prompt := buildCLIBridgePlanPrompt(req)
+	if p.captureScopes {
+		prompt = classic.CaptureScopeInstructions + "\n" + prompt
+	}
 	if imageNote != "" {
 		prompt += imageNote + "\n"
 	}
@@ -225,7 +231,11 @@ func (p *cliBridgeClassicPlanner) planViaClaudeSession(ctx context.Context, req 
 		p.claude = nil
 	}
 	if p.claude == nil {
-		s := factory(p.modelID, cliBridgeClaudeSessionSystemPrompt)
+		sys := cliBridgeClaudeSessionSystemPrompt
+		if p.captureScopes {
+			sys += "\n" + classic.CaptureScopeInstructions
+		}
+		s := factory(p.modelID, sys)
 		if s == nil {
 			return classic.PlanDecision{}, false, nil
 		}
@@ -304,6 +314,9 @@ func buildCLIBridgeStepPrompt(req classic.PlanRequest) string {
 	if strings.TrimSpace(req.AdvisoryHint) != "" {
 		fmt.Fprintf(&b, "Harness Advisory: %s\n", strings.TrimSpace(req.AdvisoryHint))
 	}
+	if strings.TrimSpace(req.CaptureNote) != "" {
+		fmt.Fprintf(&b, "Screenshot shows: %s\n", strings.TrimSpace(req.CaptureNote))
+	}
 	return b.String()
 }
 
@@ -338,6 +351,7 @@ type cliBridgePlanWire struct {
 	Refused         bool                     `json:"refused,omitempty"`
 	InspectROI      *cliBridgePlanROIWire    `json:"inspect_roi,omitempty"`
 	Action          *cliBridgePlanActionWire `json:"action,omitempty"`
+	Capture         string                   `json:"capture,omitempty"`
 }
 
 func stripCLIBridgeMarkdownFence(s string) string {
@@ -392,8 +406,13 @@ func parseCLIBridgePlanDecision(raw string) (classic.PlanDecision, error) {
 		Thought:         sanitizeCLIBridgePlanText(wire.Thought),
 		ClarifyQuestion: sanitizeCLIBridgePlanText(wire.ClarifyQuestion),
 		Refused:         wire.Refused,
+		CaptureScope:    classic.NormalizeCaptureScope(wire.Capture),
 	}
 	if dec.Done || dec.ClarifyQuestion != "" || dec.Refused {
+		return dec, nil
+	}
+	// A capture-only reply just changes what the next screenshot shows.
+	if wire.Action == nil && wire.InspectROI == nil && dec.CaptureScope != "" {
 		return dec, nil
 	}
 	if wire.InspectROI != nil {

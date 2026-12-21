@@ -54,3 +54,40 @@ func TestLiveClaudeSession(t *testing.T) {
 			i+1, u.ImageSent, u.InputTokens, u.CacheCreationTokens, u.CacheReadTokens, u.OutputTokens, u.CostUSD, dec.Summary, dec.Action)
 	}
 }
+
+// TestLiveClaudeCaptureScope checks that the real model asks for more than the focused window
+// when the task needs something outside it. Same opt-in as TestLiveClaudeSession.
+func TestLiveClaudeCaptureScope(t *testing.T) {
+	if os.Getenv("DIVE_LIVE_CLAUDE") != "1" {
+		t.Skip("set DIVE_LIVE_CLAUDE=1 to run against the real claude CLI")
+	}
+	window, err := os.ReadFile("../../docs/screenshots/en/tutor-overlay-sandbox.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sess *claudeSession
+	p := newCLIBridgeClassicPlanner("claude", os.Getenv("DIVE_LIVE_CLAUDE_MODEL"), false)
+	p.sendImage = true
+	p.captureScopes = true
+	p.newSession = func(modelID, systemPrompt string) cliBridgeSession {
+		sess = newClaudeBridgeSession(modelID, systemPrompt).(*claudeSession)
+		return sess
+	}
+	defer p.Close()
+	dec, err := p.Plan(context.Background(), classic.PlanRequest{
+		TaskID:      "live-scope",
+		Prompt:      "Read the time on the clock in the Windows taskbar.",
+		StepSeq:     1,
+		Observation: domain.ObservationSnapshot{EncodedJPEG: window},
+		CaptureNote: `window (only the focused window "Sandbox" plus a small margin)`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := sess.LastUsage()
+	t.Logf("capture=%q summary=%q action=%+v input=%d cache_write=%d cost_usd=%.4f",
+		dec.CaptureScope, dec.Summary, dec.Action, u.InputTokens, u.CacheCreationTokens, u.CostUSD)
+	if dec.CaptureScope != classic.CaptureScreen && dec.CaptureScope != classic.CaptureAllScreens {
+		t.Errorf("expected the model to ask for screen or all_screens, got %q", dec.CaptureScope)
+	}
+}

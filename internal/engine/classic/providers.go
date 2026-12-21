@@ -62,6 +62,7 @@ type PlanRequest struct {
 	InspectJPEG      []byte                   // Optional 2x zoomed privacy-checked crop from a read-only inspect step (v0.5.3).
 	InspectTransform *grounding.ZoomTransform // Exact mapping of InspectJPEG back to full-frame pixels.
 	AdvisoryHint     string                   // Optional non-authoritative harness advisory (e.g. unchanged screen after verified step).
+	CaptureNote      string                   // What the screenshot covers when Config.CaptureScopes is on (window, screen, all_screens).
 }
 
 // PlanDecision is the bounded single step or micro-batch (1..4 actions) returned by a Classic planner.
@@ -77,6 +78,7 @@ type PlanDecision struct {
 	Actions          []domain.Action // Optional 1..4 micro-batch actions (capped at MaxBatchActions).
 	ActionElementIDs []int           // Optional 1-based AX element_ids aligned with Actions.
 	ExtraContent     json.RawMessage // Preserved vendor-specific extension metadata (e.g. Google thought_signature).
+	CaptureScope     string          // Optional screenshot scope for the next step (CaptureWindow, CaptureScreen, CaptureAllScreens).
 }
 
 // OpenAIToolCallFunctionWire models an OpenAI-compatible tool call function payload.
@@ -300,6 +302,9 @@ func buildUserPromptText(req PlanRequest) string {
 	}
 	if strings.TrimSpace(req.AdvisoryHint) != "" {
 		fmt.Fprintf(&b, "Harness Advisory: %s\n", strings.TrimSpace(req.AdvisoryHint))
+	}
+	if strings.TrimSpace(req.CaptureNote) != "" {
+		fmt.Fprintf(&b, "Screenshot shows: %s\n", strings.TrimSpace(req.CaptureNote))
 	}
 	return b.String()
 }

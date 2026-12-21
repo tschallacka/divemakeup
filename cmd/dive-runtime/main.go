@@ -434,6 +434,9 @@ func runClassicTask(
 	var plannerSendImage bool
 	var plannerMaxImages int
 	var plannerMaxImageBytes int64
+	// Planner-chosen screenshot scope (window by default) is only offered by the CLI bridge
+	// planner, whose prompt and parser know the "capture" field.
+	var plannerCaptureScopes bool
 	groundingMode := ""
 	if persistedCfg.Grounding.Enabled {
 		groundingMode = string(persistedCfg.Grounding.EffectiveMode())
@@ -459,6 +462,8 @@ func runClassicTask(
 		}
 		cp := newCLIBridgeClassicPlanner(resolved.CLIBridge, resolved.Model, resolved.CLIBridgeTier2OptIn)
 		cp.sendImage = plannerSendImage
+		plannerCaptureScopes = plannerSendImage
+		cp.captureScopes = plannerCaptureScopes
 		defer cp.Close()
 		planner = cp
 	} else {
@@ -611,6 +616,7 @@ func runClassicTask(
 		MaxImagesPerTask:      plannerMaxImages,
 		MaxImageBytesPerTask:  plannerMaxImageBytes,
 		AllowSensitiveTargets: fullAutoVM,
+		CaptureScopes:         plannerCaptureScopes,
 		WaitApproval: func(wctx context.Context, actionID string, expectedEpoch uint64) (domain.ActionResult, error) {
 			return waitApprovalActionResult(wctx, client, actionID, expectedEpoch, approvalWait)
 		},
